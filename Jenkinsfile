@@ -60,7 +60,7 @@ pipeline {
 
             // Exécuté uniquement sur la branche main
             when {
-                branch 'main'
+                branch 'tp4-ci-cd'
             }
 
             steps {
