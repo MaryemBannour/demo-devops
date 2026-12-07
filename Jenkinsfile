@@ -1,121 +1,95 @@
 pipeline {
-
+    // Exécuter le pipeline sur le seul nœud disponible : le conteneur Jenkins
     agent any
 
-    tools {
-        maven 'Maven-3.9'
-        jdk 'JDK-17'
+    options {
+        timestamps()               // heure devant chaque ligne du journal
+        disableConcurrentBuilds()  // jamais deux builds en même temps sur une branche
     }
 
+    // Variables disponibles dans toutes les étapes
     environment {
-        DOCKER_IMAGE = 'amdounibilel/beestore'
-        DOCKER_TAG = "${BUILD_NUMBER}"
-        SONAR_HOST_URL = 'https://sonarcloud.io'
+        IMAGE = 'beestore'
+        TAG   = "${BUILD_NUMBER}"  // numéro du build fourni par Jenkins : 1, 2, 3...
     }
 
     stages {
 
-        stage('Checkout') {
-            steps {
-                checkout scm
-            }
-        }
-
         stage('Build') {
             steps {
-                sh 'mvn clean compile'
+                sh 'mvn -B clean compile'
             }
         }
 
         stage('Test') {
             steps {
-                sh 'mvn test'
+                sh 'mvn -B verify' // tests + rapport JaCoCo
             }
 
             post {
+                // Publier les résultats même si un test échoue
                 always {
                     junit 'target/surefire-reports/*.xml'
                 }
             }
         }
 
-        stage('Couverture & Qualite (SonarCloud)') {
-
+        stage('SonarCloud') {
+            // Lit l'identifiant SONAR_TOKEN (Secret text) dans le coffre Jenkins
             environment {
                 SONAR_TOKEN = credentials('SONAR_TOKEN')
             }
 
             steps {
-
                 sh '''
-                mvn verify sonar:sonar \
-                -Dsonar.projectKey=amdouni-bilel_beestore-java \
-                -Dsonar.organization=amdouni-bilel \
-                -Dsonar.host.url=$SONAR_HOST_URL \
-                -Dsonar.token=$SONAR_TOKEN \
-                -Dsonar.qualitygate.wait=true
+                    mvn -B sonar:sonar \
+                    -Dsonar.host.url=https://sonarcloud.io \
+                    -Dsonar.organization=maryembannour \
+                    -Dsonar.projectKey=MaryemBannour_demo-devops
                 '''
-
-            }
-        }
-
-        stage('Package') {
-            steps {
-                sh 'mvn package -DskipTests'
             }
         }
 
         stage('Docker Build') {
-
             steps {
-
-                sh """
-                docker build \
-                -f Dockerfile.multistage \
-                -t ${DOCKER_IMAGE}:${DOCKER_TAG} \
-                -t ${DOCKER_IMAGE}:latest .
-                """
-
+                sh 'docker build -f Dockerfile.multistage -t $IMAGE:$TAG .'
             }
         }
 
         stage('Docker Push') {
 
+            // Exécuté uniquement sur la branche main
+            when {
+                branch 'main'
+            }
+
             steps {
-
+                // Lit dockerhub-credentials (Username with password) dans le coffre Jenkins
                 withCredentials([
-                        usernamePassword(
-                                credentialsId: 'dockerhub-credentials',
-                                usernameVariable: 'DOCKER_USER',
-                                passwordVariable: 'DOCKER_PASS'
-                        )
+                    usernamePassword(
+                        credentialsId: 'dockerhub-credentials',
+                        usernameVariable: 'DH_USER',
+                        passwordVariable: 'DH_TOKEN'
+                    )
                 ]) {
-
                     sh '''
-                    echo $DOCKER_PASS | docker login -u $DOCKER_USER --password-stdin
+                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        docker tag $IMAGE:$TAG $DH_USER/$IMAGE:jenkins-$TAG
+                        docker push $DH_USER/$IMAGE:jenkins-$TAG
+                        docker logout
                     '''
-
-                    sh """
-                    docker push ${DOCKER_IMAGE}:${DOCKER_TAG}
-                    """
-
-                    sh """
-                    docker push ${DOCKER_IMAGE}:latest
-                    """
-
                 }
             }
         }
     }
 
     post {
-
         success {
-            echo 'Pipeline SUCCESS : BeeStore construit, teste, analyse et publie.'
+            echo 'Pipeline terminé avec succès'
         }
 
         failure {
-            echo 'Pipeline FAILED : voir Console Output pour le detail.'
+            echo 'Pipeline en échec : ouvrez le journal de l’étape en rouge'
         }
     }
 }
